@@ -128,6 +128,42 @@ label.opt:focus-within { border-color:#3b6ea5; box-shadow:0 0 0 2px rgba(59,110,
 @keyframes hfloat { 0%{opacity:0; transform:translate(-50%,20px) scale(.6)} 20%{opacity:1} 100%{opacity:0; transform:translate(-50%,-90px) scale(1.25)} }
 #game.shake { animation:winshake .5s; }
 
+/* ================= 场景特效层：调色 / 噪点 / 凹凸 / 粗糙度 / AO / 体积光 =================
+   说明：这些是 2D 近似——用 SVG 滤镜、渐变、叠加混合模拟 PBR 观感，并非真正的法线/粗糙度贴图管线。
+   场景内效果（光柱、尘埃、接触阴影、材质纹理）注入场景 SVG，共享 1920x1080 坐标系，避免竖屏裁切漂移。
+   屏幕效果（噪点、暗角）放在 #fxScreen，absolute 铺满 #game、位于背景之上 UI 之下。 */
+#bg .scn { transition:filter .5s ease; }
+/* 屏幕特效容器：仅裁剪；不设 z-index/isolation——否则 fxScreen 自成层叠上下文，
+   噪点的 overlay 只和透明的 fxScreen 内部混合，变灰纱；不遮挡对白/选项/立绘 */
+#fxScreen { position:absolute; inset:0; overflow:hidden; pointer-events:none; }
+/* 噪点：一张缓存的 feTurbulence 贴图，叠加混合 + 位移抖动，避免逐帧重算全屏湍流 */
+#fxGrain { position:absolute; inset:-44px; opacity:0;
+  mix-blend-mode:overlay; background-repeat:repeat; background-size:170px 170px;
+  transition:opacity .5s ease; }
+#fxGrain.on { opacity:var(--fxgrain,.28); animation:grainshift .9s steps(3) infinite; }
+@keyframes grainshift {
+  0%{transform:translate(0,0)} 33%{transform:translate(-14px,10px)} 66%{transform:translate(12px,-8px)} 100%{transform:translate(0,0)} }
+/* 暗角：把视线聚到中间，加强纵深 */
+#fxVignette { position:absolute; inset:0; opacity:0;
+  background:radial-gradient(ellipse 80% 74% at 50% 42%, transparent 56%, rgba(6,8,16,.5) 100%);
+  transition:opacity .5s ease; }
+#fxVignette.on { opacity:1; }
+/* SVG 内体积光柱：光锥 + 缓慢呼吸 */
+.fx-beam { transform-box:fill-box; transform-origin:50% 0;
+  animation:beamBreathe var(--bd,7s) ease-in-out infinite; }
+@keyframes beamBreathe { 0%,100%{opacity:.5} 50%{opacity:.9} }
+/* 光柱内漂浮尘埃 */
+.fx-mote { animation:moteFloat var(--md,9s) linear infinite; animation-delay:var(--mdl,0s); }
+@keyframes moteFloat {
+  0%{transform:translate(0,16px); opacity:0}
+  15%{opacity:.9} 85%{opacity:.6}
+  100%{transform:translate(20px,-120px); opacity:0} }
+@media (prefers-reduced-motion: reduce){
+  #fxGrain.on { animation:none !important; }
+  .fx-beam { animation:none !important; opacity:.7 !important; }
+  .fx-mote { animation:none !important; opacity:.75 !important; }
+}
+
 #topbar { position:absolute; top:0; left:0; right:0; height:52px; display:flex; align-items:center; padding:0 16px; gap:10px; background:linear-gradient(180deg,rgba(10,12,18,.55),transparent); z-index:20; }
 #pidTag { font-size:13px; color:#ffd9a0; text-shadow:0 1px 3px rgba(0,0,0,.6); }
 #affWrap { margin-left:auto; display:flex; align-items:center; gap:8px; }
@@ -330,6 +366,7 @@ label.opt:focus-within { border-color:#3b6ea5; box-shadow:0 0 0 2px rgba(59,110,
 <!-- 游戏 -->
 <div id="game" class="hidden">
   <div id="bg"><svg class="scn" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice" xmlns="http://www.w3.org/2000/svg"><rect width="1920" height="1080" fill="#0b1026"/></svg></div>
+  <div id="fxScreen" aria-hidden="true"><div id="fxVignette"></div><div id="fxGrain"></div></div>
   <div id="stars"></div>
   <div id="rainFx"></div>
   <div id="snowFx"></div>
@@ -542,16 +579,207 @@ function setWeather(w){
   $("stars").classList.toggle("on", !!w.stars);
   $("snowFx").classList.toggle("on", !!w.snow);
 }
+
+/* ================= 场景特效引擎（2D 近似 PBR 观感） =================
+   SCENE_FX 按场景 ID 配置：grade 调色滤镜、tex 材质区（feTurbulence+feDiffuseLighting
+   近似凹凸/粗糙度）、ao 地面环境光遮蔽带、shadows 物体接触阴影、beams 体积光柱、motes 尘埃。
+   applySceneFx 把 defs+覆盖层注入场景 SVG（共享 1920x1080 坐标系，竖屏裁切下不漂移）。
+   注意：这是 SVG 滤镜/渐变/混合模式的 2D 近似，不是真正的法线/粗糙度贴图管线。 */
+var SCENE_FX = {
+  /* grade=调色滤镜; tex=材质区(凹凸/粗糙度); ao=[y,高度,强度] 地面AO带;
+     shadows=[[cx,cy,rx,ry]] 物体接触阴影; beams=[{pts:[[x,y]x4],c,o}] 体积光柱; motes=尘埃数; motesArea=无光柱时尘埃区[x0,x1,y0,y1] */
+  class: { grade:"saturate(1.07) brightness(1.04)",
+           tex:[{x:620,y:120,w:710,h:510,rx:10,o:.12},{x:0,y:690,w:1920,h:390,o:.06}],
+           ao:[676,90,.18],
+           shadows:[[290,802,180,13],[710,814,180,13],[1130,802,180,13],[440,952,205,14],[960,962,205,14],[1317,874,30,6]],
+           beams:[], motesArea:[100,760,160,760] },
+  cafe:  { grade:"sepia(.10) saturate(1.12) brightness(1.02)",
+           tex:[{x:480,y:620,w:980,h:70,o:.09},{x:520,y:686,w:900,h:240,o:.07}],
+           ao:[716,90,.15],
+           shadows:[[970,930,470,16],[1620,912,130,15]],
+           beams:[{pts:[[596,158],[644,158],[712,612],[528,612]],c:"#ffe0b0",o:.22},
+                  {pts:[[1216,158],[1264,158],[1332,612],[1148,612]],c:"#ffe0b0",o:.22},
+                  {pts:[[1676,158],[1724,158],[1812,868],[1588,868]],c:"#ffe0b0",o:.16}], motes:10 },
+  street:{ grade:"saturate(1.14) contrast(1.03)",
+           tex:[{x:0,y:640,w:1920,h:440,o:.05}],
+           ao:[616,90,.16],
+           beams:[{pts:[[1436,398],[1512,372],[1160,900],[972,856]],c:"#ffd9a0",o:.20},
+                  {pts:[[1508,330],[1548,392],[1758,880],[1608,902]],c:"#ffc48a",o:.14}], motes:8 },
+  night: { grade:"saturate(1.05) brightness(1.06) hue-rotate(-6deg)",
+           tex:[], ao:null, shadows:null,
+           beams:[{pts:[[1042,292],[1118,292],[1290,858],[858,858]],c:"#cfe0ff",o:.13}], motes:6 },
+  snow:  { grade:"saturate(.92) brightness(1.08)",
+           tex:[{x:0,y:620,w:1920,h:460,o:.05}],
+           ao:[598,90,.12],
+           shadows:[[1150,764,60,9],[320,952,80,12]],
+           beams:[{pts:[[1128,214],[1172,214],[1292,748],[1008,748]],c:"#ffe9c4",o:.26}], motes:8 },
+  rain:  { grade:"saturate(.95) brightness(.98) contrast(1.04)",
+           tex:[{x:0,y:700,w:1920,h:380,o:.05}],
+           ao:[676,90,.18],
+           beams:[{pts:[[938,152],[982,152],[1082,688],[838,688]],c:"#ffe9c4",o:.18}], motes:5 },
+  roof:  { grade:"saturate(1.12) brightness(1.03)",
+           tex:[{x:0,y:700,w:1920,h:380,o:.05}],
+           ao:[676,90,.14],
+           beams:[{pts:[[556,432],[688,458],[1244,898],[956,932]],c:"#ffc48a",o:.18}], motes:6 },
+  home:  { grade:"sepia(.06) saturate(1.05) brightness(1.03)",
+           tex:[{x:0,y:720,w:1920,h:360,o:.06}],
+           ao:[696,90,.15],
+           beams:[{pts:[[1222,142],[1658,142],[1502,878],[858,878]],c:"#fff3cf",o:.16}], motes:6 },
+  dorm:  { grade:"brightness(.97) saturate(1.02)",
+           tex:[{x:0,y:600,w:1920,h:480,o:.05}],
+           ao:[578,90,.16],
+           beams:[{pts:[[790,214],[1130,214],[1232,598],[688,598]],c:"#dce8f5",o:.10}], motes:5 },
+  h:     { grade:"saturate(1.1) brightness(1.02)",
+           tex:[], ao:null, shadows:null,
+           beams:[{pts:[[842,82],[1078,82],[1222,998],[698,998]],c:"#ff9db4",o:.12}], motes:6 }
+};
+var fxGrainURL = "", fxReduced = false;
+function fxBuildGrain(){
+  try {
+    var c = document.createElement("canvas"); c.width = 140; c.height = 140;
+    var x = c.getContext("2d"), img = x.createImageData(140,140), d = img.data;
+    for(var i=0;i<d.length;i+=4){ var v = 128 + ((Math.random()*56-28)|0); d[i]=v; d[i+1]=v; d[i+2]=v; d[i+3]=255; }
+    x.putImageData(img,0,0); fxGrainURL = c.toDataURL("image/png");
+  } catch(e){ fxGrainURL = ""; }
+}
+function fxReducedMotion(){
+  try { fxReduced = !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches); } catch(e){ fxReduced = false; }
+}
+/* 把特效覆盖层注入场景 SVG 字符串；未配置的场景返回 null */
+function applySceneFx(id, svg){
+  var cfg = SCENE_FX[id];
+  if(!cfg || typeof svg !== "string") return null;
+  var uid = "fx_" + id + "_";
+  var P = '<defs>';
+  /* 材质区滤镜：feTurbulence 高度场 + feDiffuseLighting 生成凹凸/粗糙度观感，clip 回矩形形状 */
+  if(cfg.tex && cfg.tex.length){
+    P += '<filter id="'+uid+'mat" x="0%" y="0%" width="100%" height="100%" color-interpolation-filters="sRGB">'
+      + '<feTurbulence type="fractalNoise" baseFrequency="0.012 0.02" numOctaves="3" seed="7" result="n"/>'
+      + '<feDiffuseLighting in="n" lighting-color="#fff8ec" surfaceScale="1.5" diffuseConstant="1.1" result="lit"><feDistantLight azimuth="235" elevation="58"/></feDiffuseLighting>'
+      + '<feComposite in="lit" in2="SourceGraphic" operator="in"/></filter>';
+  }
+  /* 光柱：线性渐变（顶部亮、向下衰减） */
+  if(cfg.beams && cfg.beams.length){
+    for(var bi=0;bi<cfg.beams.length;bi++){
+      var B = cfg.beams[bi];
+      P += '<linearGradient id="'+uid+'bg'+bi+'" x1="0" y1="0" x2="0" y2="1">'
+        + '<stop offset="0" stop-color="'+B.c+'" stop-opacity="'+B.o+'"/>'
+        + '<stop offset=".55" stop-color="'+B.c+'" stop-opacity="'+(B.o*0.55)+'"/>'
+        + '<stop offset="1" stop-color="'+B.c+'" stop-opacity="0"/></linearGradient>';
+    }
+    P += '<filter id="'+uid+'blur" x="-30%" y="-10%" width="160%" height="130%"><feGaussianBlur stdDeviation="16"/></filter>';
+  }
+  /* AO 带：横向暗化渐变（中间最深、上下淡出） */
+  if(cfg.ao){
+    P += '<linearGradient id="'+uid+'ao" x1="0" y1="0" x2="0" y2="1">'
+      + '<stop offset="0" stop-color="#000" stop-opacity="0"/>'
+      + '<stop offset=".5" stop-color="#000" stop-opacity="'+cfg.ao[2]+'"/>'
+      + '<stop offset="1" stop-color="#000" stop-opacity="0"/></linearGradient>';
+  }
+  /* 接触阴影：径向渐变软椭圆（由物体/家具落点向外淡出） */
+  if(cfg.shadows && cfg.shadows.length){
+    P += '<radialGradient id="'+uid+'cs"><stop offset="0" stop-color="#000" stop-opacity=".42"/><stop offset=".7" stop-color="#000" stop-opacity=".16"/><stop offset="1" stop-color="#000" stop-opacity="0"/></radialGradient>';
+  }
+  P += '</defs><g class="fx-overlay">';
+  /* 材质纹理区：凹凸 + 粗糙度变化（clip 到配置区域） */
+  if(cfg.tex && cfg.tex.length){
+    for(var ti=0;ti<cfg.tex.length;ti++){
+      var T = cfg.tex[ti];
+      P += '<rect x="'+T.x+'" y="'+T.y+'" width="'+T.w+'" height="'+T.h+'" rx="'+(T.rx||0)+'" fill="#808080" filter="url(#'+uid+'mat)" opacity="'+T.o+'" style="mix-blend-mode:soft-light"/>';
+    }
+  }
+  /* 环境光遮蔽带：墙地交界/场景根部压暗 */
+  if(cfg.ao){
+    P += '<rect x="0" y="'+cfg.ao[0]+'" width="1920" height="'+cfg.ao[1]+'" fill="url(#'+uid+'ao)"/>';
+  }
+  /* 接触阴影：放在物体落点处（桌面/地面交接），软椭圆 multiply */
+  if(cfg.shadows && cfg.shadows.length){
+    for(var si=0;si<cfg.shadows.length;si++){
+      var SH = cfg.shadows[si];
+      P += '<ellipse cx="'+SH[0]+'" cy="'+SH[1]+'" rx="'+SH[2]+'" ry="'+SH[3]+'" fill="url(#'+uid+'cs)" style="mix-blend-mode:multiply"/>';
+    }
+  }
+  /* 体积光柱：光锥多边形 + 高斯模糊 + 缓慢呼吸 */
+  var ptsStr = function(pts){
+    var out = "";
+    for(var k=0;k<pts.length;k++){ out += (k?" ":"") + pts[k][0] + "," + pts[k][1]; }
+    return out;
+  };
+  if(cfg.beams && cfg.beams.length){
+    for(var bi2=0;bi2<cfg.beams.length;bi2++){
+      var B2 = cfg.beams[bi2];
+      var ptsAttr = ' points="'+ptsStr(B2.pts)+'" fill="url(#'+uid+'bg'+bi2+')" filter="url(#'+uid+'blur)"';
+      if(fxReduced){
+        P += '<polygon'+ptsAttr+' opacity=".7"/>';
+      } else {
+        P += '<polygon class="fx-beam" style="--bd:'+(6+bi2*2)+'s"'+ptsAttr+'/>';
+      }
+    }
+  }
+  /* 尘埃：优先散布在光柱包围盒内，无光柱时用 motesArea */
+  var moteCount = cfg.motes || (cfg.motesArea ? 8 : 0);
+  if(moteCount && !fxReduced){
+    var area = null;
+    if(cfg.beams && cfg.beams.length){
+      var bp = cfg.beams[0].pts, x0=1e9, x1=-1e9, y0=1e9, y1=-1e9;
+      for(var q=0;q<bp.length;q++){
+        if(bp[q][0]<x0)x0=bp[q][0]; if(bp[q][0]>x1)x1=bp[q][0];
+        if(bp[q][1]<y0)y0=bp[q][1]; if(bp[q][1]>y1)y1=bp[q][1];
+      }
+      area = [x0,x1,y0,y1];
+    } else if(cfg.motesArea){ area = cfg.motesArea; }
+    if(area){
+      for(var mi=0;mi<moteCount;mi++){
+        var mx = area[0] + Math.random()*(area[1]-area[0]);
+        var my = area[2] + Math.random()*(area[3]-area[2]);
+        P += '<circle class="fx-mote" style="--md:'+(7+Math.random()*6).toFixed(1)+'s;--mdl:-'+(Math.random()*8).toFixed(1)+'s" cx="'+mx.toFixed(0)+'" cy="'+my.toFixed(0)+'" r="'+(1.6+Math.random()*2.2).toFixed(1)+'" fill="#fff6dc" opacity=".8"/>';
+      }
+    }
+  }
+  P += '</g>';
+  var closeTag = "</svg>";
+  var pos = svg.lastIndexOf(closeTag);
+  if(pos < 0) return null;
+  return svg.slice(0,pos) + P + svg.slice(pos);
+}
+/* 屏幕层：噪点 + 暗角（跟随 SET.tex 设置） */
+function fxApplyScreen(){
+  var g = $("fxGrain"), v = $("fxVignette");
+  if(!g) return;
+  var on = SET.tex !== 0;
+  if(on && fxGrainURL){ g.style.backgroundImage = "url(" + fxGrainURL + ")"; }
+  g.classList.toggle("on", on);
+  g.style.setProperty("--fxgrain", (0.16 + 0.14*(SET.tex||0)));
+  v.classList.toggle("on", on);
+}
+/* 设置变化后刷新：屏幕层 + 当前场景按 reduced-motion 重注入 */
+function fxRefresh(){
+  fxApplyScreen();
+  if(bgShown && SCENES[bgShown]){
+    var svg = SCENES[bgShown];
+    var fx = applySceneFx(bgShown, svg);
+    $("bg").innerHTML = fx !== null ? fx : svg;
+    var cfg = SCENE_FX[bgShown];
+    var scn = $("bg").querySelector("svg.scn");
+    if(scn) scn.style.filter = (cfg && cfg.grade) ? cfg.grade : "";
+  }
+}
+/* 提交背景时：注入特效 + 应用调色 + 刷新屏幕层（噪点/暗角） */
 function commitBg(w){
   var b = $("bg");
   if(SCENES[w.id]){
     b.className = "";
-    b.innerHTML = SCENES[w.id];
+    var fx = applySceneFx(w.id, SCENES[w.id]);
+    b.innerHTML = fx !== null ? fx : SCENES[w.id];
+    var cfg = SCENE_FX[w.id];
+    var scn = b.querySelector("svg.scn");
+    if(scn) scn.style.filter = (cfg && cfg.grade) ? cfg.grade : "";
   } else {
     b.className = "bg-" + w.id;
     b.innerHTML = "";
   }
   b.classList.remove("bxfade");
+  fxApplyScreen();
   setWeather(w);
 }
 function setBg(id, rain, stars, snow){
@@ -600,6 +828,18 @@ function migrateChunlock(){
 }
 migrateChunlock();
 setStarsDots();
+/* 特效引擎初始化：reduced-motion 检测、噪点贴图缓存、质感默认值；系统偏好变化时重注入 */
+fxReducedMotion();
+fxBuildGrain();
+if(SET.tex === undefined || SET.tex === null) SET.tex = 1;
+try {
+  var fxMQ = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
+  if(fxMQ){
+    var fxMQFn = function(e){ fxReduced = e.matches; fxRefresh(); };
+    if(fxMQ.addEventListener) fxMQ.addEventListener("change", fxMQFn);
+    else if(fxMQ.addListener) fxMQ.addListener(fxMQFn);
+  }
+} catch(e){}
 
 /* ================= 打字机 ================= */
 var speedMs = [0, 8, 26, 48];
@@ -822,6 +1062,11 @@ function openSet(){
     + '<option value="1"'+(SET.hlevel===1?" selected":"")+'>标准</option>'
     + '<option value="2"'+(SET.hlevel===2?" selected":"")+'>大胆</option>'
     + '</select></div>';
+  h += '<div class="setRow"><span>画面质感（噪点 / 暗角）</span><select id="setTex">'
+    + '<option value="0"'+(SET.tex===0?" selected":"")+'>关闭</option>'
+    + '<option value="1"'+((SET.tex===undefined||SET.tex===null||SET.tex===1)?" selected":"")+'>标准</option>'
+    + '<option value="2"'+(SET.tex===2?" selected":"")+'>增强</option>'
+    + '</select></div>';
   h += '<div style="margin-top:18px;text-align:right"><button class="mbtn" onclick="saveSet()">保存设置</button></div>';
   h += '</div></div>';
   $("modalHost").innerHTML = h;
@@ -829,7 +1074,8 @@ function openSet(){
 function saveSet(){
   SET.speed = parseInt($("setSpeed").value,10);
   SET.hlevel = parseInt($("setH").value,10);
-  saveLS(LS_SET, SET); closeModal(); toast("⚙ 设置已保存");
+  SET.tex = parseInt($("setTex").value,10);
+  saveLS(LS_SET, SET); fxRefresh(); closeModal(); toast("⚙ 设置已保存");
 }
 function openChapter(){
   var archs = [
