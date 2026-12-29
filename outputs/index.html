@@ -208,20 +208,20 @@ label.opt:focus-within { border-color:#3b6ea5; box-shadow:0 0 0 2px rgba(59,110,
 @media (max-width:640px){
   /* 顶栏改两行：第一行昵称+好感度，第二行菜单按钮，触控区域加大 */
   #topbar { height:auto; flex-wrap:wrap; padding:calc(6px + env(safe-area-inset-top)) 10px 6px; gap:6px 8px; }
-  #pidTag { font-size:12px; }
+  #pidTag { font-size:12px; min-width:0; max-width:40vw; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   #affWrap { margin-left:auto; gap:6px; }
   #affLabel { display:none; }
   #affBarWrap { width:76px; }
   #affNum { font-size:11px; min-width:26px; }
   #menuBtns { width:100%; margin-left:0; gap:6px; }
-  #menuBtns .mbtn { flex:1; text-align:center; padding:9px 0; font-size:12.5px; }
+  #menuBtns .mbtn { flex:1; text-align:center; padding:9px 0; min-height:40px; font-size:12.5px; }
   /* 人物在竖屏下缩小，避免顶到顶栏、盖住对话 */
   #portraitWrap { height:52%; }
   /* 对话贴底、预留安全区，文字加大 */
   #dialog { bottom:calc(10px + env(safe-area-inset-bottom)); width:calc(100vw - 16px); padding:14px 14px 16px; }
   #dtext { font-size:15.5px; line-height:1.8; min-height:54px; }
   #nextHint { bottom:6px; right:10px; }
-  /* 选项上移，最多占 38vh 可滚动，绝不和对话框重叠 */
+  /* 选项固定悬浮在顶部区域，最多占 42vh 可滚动；即使对白过长也只会滚动不会重叠 */
   #choices { bottom:auto; top:calc(96px + env(safe-area-inset-top)); width:calc(100vw - 24px); max-height:42vh; overflow-y:auto; gap:8px; }
   .choice { padding:12px 16px; font-size:14.5px; }
   .choice:hover { transform:none; }
