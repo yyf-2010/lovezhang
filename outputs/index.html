@@ -128,21 +128,14 @@ label.opt:focus-within { border-color:#3b6ea5; box-shadow:0 0 0 2px rgba(59,110,
 @keyframes hfloat { 0%{opacity:0; transform:translate(-50%,20px) scale(.6)} 20%{opacity:1} 100%{opacity:0; transform:translate(-50%,-90px) scale(1.25)} }
 #game.shake { animation:winshake .5s; }
 
-/* ================= 场景特效层：调色 / 噪点 / 凹凸 / 粗糙度 / AO / 体积光 =================
+/* ================= 场景特效层：调色 / 凹凸 / 粗糙度 / AO / 体积光 =================
    说明：这些是 2D 近似——用 SVG 滤镜、渐变、叠加混合模拟 PBR 观感，并非真正的法线/粗糙度贴图管线。
    场景内效果（光柱、尘埃、接触阴影、材质纹理）注入场景 SVG，共享 1920x1080 坐标系，避免竖屏裁切漂移。
-   屏幕效果（噪点、暗角）放在 #fxScreen，absolute 铺满 #game、位于背景之上 UI 之下。 */
+   屏幕效果（暗角）放在 #fxScreen，absolute 铺满 #game、位于背景之上 UI 之下。
+   （原全屏噪点层 #fxGrain 已移除：贴图位移抖动在部分屏幕上观感像持续下滑的白点） */
 #bg .scn { transition:filter .5s ease; }
-/* 屏幕特效容器：仅裁剪；不设 z-index/isolation——否则 fxScreen 自成层叠上下文，
-   噪点的 overlay 只和透明的 fxScreen 内部混合，变灰纱；不遮挡对白/选项/立绘 */
+/* 屏幕特效容器：仅裁剪；不遮挡对白/选项/立绘 */
 #fxScreen { position:absolute; inset:0; overflow:hidden; pointer-events:none; }
-/* 噪点：一张缓存的 feTurbulence 贴图，叠加混合 + 位移抖动，避免逐帧重算全屏湍流 */
-#fxGrain { position:absolute; inset:-44px; opacity:0;
-  mix-blend-mode:overlay; background-repeat:repeat; background-size:170px 170px;
-  transition:opacity .5s ease; }
-#fxGrain.on { opacity:var(--fxgrain,.28); animation:grainshift .9s steps(3) infinite; }
-@keyframes grainshift {
-  0%{transform:translate(0,0)} 33%{transform:translate(-14px,10px)} 66%{transform:translate(12px,-8px)} 100%{transform:translate(0,0)} }
 /* 暗角：把视线聚到中间，加强纵深 */
 #fxVignette { position:absolute; inset:0; opacity:0;
   background:radial-gradient(ellipse 80% 74% at 50% 42%, transparent 56%, rgba(6,8,16,.5) 100%);
@@ -159,7 +152,6 @@ label.opt:focus-within { border-color:#3b6ea5; box-shadow:0 0 0 2px rgba(59,110,
   15%{opacity:.9} 85%{opacity:.6}
   100%{transform:translate(20px,-120px); opacity:0} }
 @media (prefers-reduced-motion: reduce){
-  #fxGrain.on { animation:none !important; }
   .fx-beam { animation:none !important; opacity:.7 !important; }
   .fx-mote { animation:none !important; opacity:.75 !important; }
 }
@@ -366,7 +358,7 @@ label.opt:focus-within { border-color:#3b6ea5; box-shadow:0 0 0 2px rgba(59,110,
 <!-- 游戏 -->
 <div id="game" class="hidden">
   <div id="bg"><svg class="scn" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice" xmlns="http://www.w3.org/2000/svg"><rect width="1920" height="1080" fill="#0b1026"/></svg></div>
-  <div id="fxScreen" aria-hidden="true"><div id="fxVignette"></div><div id="fxGrain"></div></div>
+  <div id="fxScreen" aria-hidden="true"><div id="fxVignette"></div></div>
   <div id="stars"></div>
   <div id="rainFx"></div>
   <div id="snowFx"></div>
@@ -633,15 +625,7 @@ var SCENE_FX = {
            tex:[], ao:null, shadows:null,
            beams:[{pts:[[842,82],[1078,82],[1222,998],[698,998]],c:"#ff9db4",o:.12}], motes:6 }
 };
-var fxGrainURL = "", fxReduced = false;
-function fxBuildGrain(){
-  try {
-    var c = document.createElement("canvas"); c.width = 140; c.height = 140;
-    var x = c.getContext("2d"), img = x.createImageData(140,140), d = img.data;
-    for(var i=0;i<d.length;i+=4){ var v = 128 + ((Math.random()*56-28)|0); d[i]=v; d[i+1]=v; d[i+2]=v; d[i+3]=255; }
-    x.putImageData(img,0,0); fxGrainURL = c.toDataURL("image/png");
-  } catch(e){ fxGrainURL = ""; }
-}
+var fxReduced = false;
 function fxReducedMotion(){
   try { fxReduced = !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches); } catch(e){ fxReduced = false; }
 }
@@ -742,15 +726,11 @@ function applySceneFx(id, svg){
   if(pos < 0) return null;
   return svg.slice(0,pos) + P + svg.slice(pos);
 }
-/* 屏幕层：噪点 + 暗角（跟随 SET.tex 设置） */
+/* 屏幕层：暗角（跟随 SET.tex 设置；噪点层已移除） */
 function fxApplyScreen(){
-  var g = $("fxGrain"), v = $("fxVignette");
-  if(!g) return;
-  var on = SET.tex !== 0;
-  if(on && fxGrainURL){ g.style.backgroundImage = "url(" + fxGrainURL + ")"; }
-  g.classList.toggle("on", on);
-  g.style.setProperty("--fxgrain", (0.16 + 0.14*(SET.tex||0)));
-  v.classList.toggle("on", on);
+  var v = $("fxVignette");
+  if(!v) return;
+  v.classList.toggle("on", SET.tex !== 0);
 }
 /* 设置变化后刷新：屏幕层 + 当前场景按 reduced-motion 重注入 */
 function fxRefresh(){
@@ -828,9 +808,8 @@ function migrateChunlock(){
 }
 migrateChunlock();
 setStarsDots();
-/* 特效引擎初始化：reduced-motion 检测、噪点贴图缓存、质感默认值；系统偏好变化时重注入 */
+/* 特效引擎初始化：reduced-motion 检测、质感默认值；系统偏好变化时重注入 */
 fxReducedMotion();
-fxBuildGrain();
 if(SET.tex === undefined || SET.tex === null) SET.tex = 1;
 try {
   var fxMQ = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
@@ -1062,10 +1041,9 @@ function openSet(){
     + '<option value="1"'+(SET.hlevel===1?" selected":"")+'>标准</option>'
     + '<option value="2"'+(SET.hlevel===2?" selected":"")+'>大胆</option>'
     + '</select></div>';
-  h += '<div class="setRow"><span>画面质感（噪点 / 暗角）</span><select id="setTex">'
+  h += '<div class="setRow"><span>画面暗角</span><select id="setTex">'
     + '<option value="0"'+(SET.tex===0?" selected":"")+'>关闭</option>'
-    + '<option value="1"'+((SET.tex===undefined||SET.tex===null||SET.tex===1)?" selected":"")+'>标准</option>'
-    + '<option value="2"'+(SET.tex===2?" selected":"")+'>增强</option>'
+    + '<option value="1"'+((SET.tex===undefined||SET.tex===null||SET.tex!==0)?" selected":"")+'>开启</option>'
     + '</select></div>';
   h += '<div style="margin-top:18px;text-align:right"><button class="mbtn" onclick="saveSet()">保存设置</button></div>';
   h += '</div></div>';
